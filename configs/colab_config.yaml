@@ -1,0 +1,138 @@
+# ============================================================
+# GalaxEye EO-SAR Change Detection
+# COLAB CONFIG — Full Dataset (2781 images) on A100/T4
+# ============================================================
+
+experiment:
+  name: "siamese_attn_unet_effb0_full"
+  seed: 42
+  output_dir: "outputs"
+
+# ── Dataset ──────────────────────────────────────────────────
+data:
+  root_dir: "/content/data"    # local Colab storage (10x faster than Drive)
+  train_dir: "train"
+  val_dir: "val"
+  test_dir: "test"
+
+  image_size: 512
+  patch_stride: 256
+  full_image_size: 1024
+
+  label_remap:
+    0: 0    # Background  → No-Change
+    1: 0    # Intact      → No-Change
+    2: 1    # Damaged     → Change
+    3: 1    # Destroyed   → Change
+
+  # Normalization stats from 300 full-dataset training images
+  eo_mean:  [80.57, 86.19, 68.64]
+  eo_std:   [51.67, 44.58, 41.53]
+  sar_mean: [46.74]
+  sar_std:  [36.12]
+
+# ── Model ─────────────────────────────────────────────────────
+model:
+  name: "SiameseAttentionUNet"
+  encoder: "efficientnet-b0"
+  encoder_weights: "imagenet"
+  in_channels_eo: 3
+  in_channels_sar: 1
+  num_classes: 1
+  decoder_channels: [256, 128, 64, 32, 16]
+  use_attention: true
+  dropout: 0.2
+
+# ── Training ──────────────────────────────────────────────────
+training:
+  epochs: 50
+  batch_size: 16               # A100 40GB — change to 8 for T4
+  num_workers: 2               # Colab recommended
+  pin_memory: true
+  accumulate_grad_batches: 2   # effective batch = 32 on A100 / 16 on T4
+
+  optimizer:
+    name: "AdamW"
+    lr: 3.0e-4
+    weight_decay: 1.0e-4
+    betas: [0.9, 0.999]
+
+  scheduler:
+    name: "CosineAnnealingWarmRestarts"
+    T_0: 10
+    T_mult: 2
+    eta_min: 1.0e-6
+
+  warmup_epochs: 3
+
+  loss:
+    name: "CombinedLoss"
+    bce_weight: 0.2
+    dice_weight: 0.6
+    focal_weight: 0.2
+    focal_alpha: 0.95
+    focal_gamma: 3.0
+    pos_weight: 30.0
+
+  amp: true
+
+  early_stopping:
+    patience: 12
+    monitor: "val_f1"
+    mode: "max"
+
+  save_top_k: 3
+  monitor_metric: "val_f1"
+
+# ── Augmentation ──────────────────────────────────────────────
+augmentation:
+  train:
+    horizontal_flip: true
+    vertical_flip: true
+    rotate_90: true
+    random_rotate:
+      limit: 15
+      p: 0.5
+    elastic_transform:
+      alpha: 120
+      sigma: 6
+      p: 0.3
+    brightness_contrast:
+      brightness_limit: 0.2
+      contrast_limit: 0.2
+      p: 0.5
+    blur:
+      blur_limit: 3
+      p: 0.2
+    gaussian_noise:
+      var_limit: [10, 50]
+      p: 0.3
+    coarse_dropout:
+      max_holes: 8
+      max_height: 32
+      max_width: 32
+      p: 0.3
+  val:
+    normalize_only: true
+
+# ── Evaluation ────────────────────────────────────────────────
+evaluation:
+  threshold: 0.90
+  metrics: ["iou", "precision", "recall", "f1"]
+  compute_confusion_matrix: true
+  save_predictions: true
+  visualize_n_samples: 10
+
+# ── Inference ─────────────────────────────────────────────────
+inference:
+  patch_size: 512
+  stride: 256
+  batch_size: 4
+  tta: true
+  tta_transforms: ["hflip", "vflip", "rot90"]
+
+# ── Logging ───────────────────────────────────────────────────
+logging:
+  use_wandb: false
+  project: "galaxeye-change-detection"
+  log_every_n_steps: 20
